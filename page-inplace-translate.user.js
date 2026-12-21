@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         页译 · 原位翻译
 // @namespace    https://ccxbhdzdwg.github.io/safari-translate/
-// @version      1.2.1
+// @version      1.2.2
 // @description  页面悬浮按钮、底部翻译卡片、选中翻译、整页原位翻译。配合 Safari Userscripts 使用。
 // @author       Jack工具
 // @match        *://*/*
@@ -260,33 +260,60 @@
   }
 
   function collectBlocks(root) {
-    var candidates = root.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, dd, dt, blockquote, figcaption, td, th, summary, .hatnote, .shortdescription");
     var nodes = [];
-    candidates.forEach(function (el) {
-      if (!visible(el)) return;
-      var text = (el.innerText || "").trim();
-      if (text.length < 2) return;
-      var childBlocks = el.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, dd, dt, blockquote, figcaption, td, th, summary, .hatnote");
-      var childHas = false;
-      childBlocks.forEach(function (c) {
-        if (c !== el && (c.innerText || "").trim().length > 1) childHas = true;
-      });
-      if (childHas) return;
-      nodes.push(el);
-    });
-    // fallback: short pages with only anchors/titles
-    if (nodes.length < 3) {
-      root.querySelectorAll("a, span, div").forEach(function (el) {
-        if (!visible(el) || el.childElementCount > 2) return;
-        var text = (el.innerText || "").trim();
-        if (text.length < 8 || text.length > 180) return;
-        if (/Access|PDF|Export|citation/i.test(text) && text.length < 20) return;
-        if (nodes.indexOf(el) >= 0) return;
-        var nested = false;
-        nodes.forEach(function (n) { if (n.contains(el) || el.contains(n)) nested = true; });
-        if (!nested) nodes.push(el);
-      });
+    var seen = [];
+    function hiddenByStyle(el) {
+      if (!el || el.nodeType !== 1) return false;
+      var st = getComputedStyle(el);
+      return st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0;
     }
+    function skipElement(el) {
+      if (!el || el.nodeType !== 1) return true;
+      if (el.closest("script,style,noscript,svg,code,textarea,[" + NS + "-root],." + NS + "-ui")) return true;
+      if (el.closest("[" + NS + "-skip]")) return true;
+      var cur = el;
+      while (cur && cur.nodeType === 1) {
+        if (hiddenByStyle(cur)) return true;
+        cur = cur.parentElement || (cur.parentNode && cur.parentNode.host) || null;
+      }
+      return false;
+    }
+    function considerText(node) {
+      var text = (node.nodeValue || "").replace(/\s+/g, " ").trim();
+      if (text.length < 2) return;
+      if (!/[A-Za-z\u00C0-\u024F]/.test(text)) return;
+      var el = node.parentElement;
+      if (skipElement(el)) return;
+      if (seen.indexOf(node) >= 0) return;
+      seen.push(node);
+      nodes.push(node);
+    }
+    function walk(node) {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        considerText(node);
+        return;
+      }
+      if (node.nodeType !== 1 && node.nodeType !== 9 && node.nodeType !== 11) return;
+      if (node.nodeType === 1) {
+        var tag = node.tagName;
+        if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "SVG" || tag === "TEXTAREA" || tag === "CODE") return;
+        if (node.id === NS + "-root" || (node.getAttribute && node.getAttribute(NS + "-skip") === "1")) return;
+        if (node.shadowRoot) walk(node.shadowRoot);
+        if (tag === "IFRAME") {
+          try {
+            var doc = node.contentDocument;
+            if (doc && doc.body) walk(doc.body);
+          } catch (e) {}
+        }
+        if ((tag === "INPUT" || tag === "TEXTAREA") && node.placeholder && /[A-Za-z]/.test(node.placeholder)) {
+          nodes.push({ placeholderEl: node });
+        }
+      }
+      var kids = node.childNodes;
+      for (var i = 0; i < kids.length; i++) walk(kids[i]);
+    }
+    walk(root);
     return nodes;
   }
 
@@ -333,8 +360,12 @@
         }
         var slice = blocks.slice(i, i + chunkSize);
         var texts = slice.map(function (el) {
-          if (!originalMap.has(el)) originalMap.set(el, el.innerHTML);
-          return (el.innerText || "").trim();
+          if (el && el.placeholderEl) {
+            if (!originalMap.has(el.placeholderEl)) originalMap.set(el.placeholderEl, el.placeholderEl.placeholder);
+            return (el.placeholderEl.placeholder || "").trim();
+          }
+          if (!originalMap.has(el)) originalMap.set(el, el.nodeValue);
+          return (el.nodeValue || "").replace(/\s+/g, " ").trim();
         });
         var translated = await translateBatch(texts, settings.targetLang, "auto");
         if (abortFlag) {
@@ -344,15 +375,18 @@
         slice.forEach(function (el, idx) {
           var t = translated[idx];
           if (!t) return;
-          if (el.childElementCount === 0) el.textContent = t;
-          else {
-            el.innerHTML = "";
-            var span = document.createElement("span");
-            span.className = NS + "-t";
-            span.textContent = t;
-            el.appendChild(span);
+          if (el && el.placeholderEl) {
+            el.placeholderEl.placeholder = t;
+            el.placeholderEl.setAttribute(NS + "-done", "1");
+            translatedNodes.push(el.placeholderEl);
+            return;
           }
-          el.setAttribute(NS + "-done", "1");
+          var raw = el.nodeValue || "";
+          var lead = (raw.match(/^\s*/) || [""])[0];
+          var tail = (raw.match(/\s*$/) || [""])[0];
+          el.nodeValue = lead + t + tail;
+          if (el.parentElement) el.parentElement.setAttribute(NS + "-done", "1");
+          translatedNodes.push(el);
         });
         var pct = Math.min(99, Math.round(((i + slice.length) / blocks.length) * 100));
         setProgress(pct);
@@ -373,10 +407,17 @@
     }
   }
 
+  var translatedNodes = [];
+
   function showOriginal() {
+    translatedNodes.forEach(function (node) {
+      var prev = originalMap.get(node);
+      if (prev == null) return;
+      if (node.nodeType === 3) node.nodeValue = prev;
+      else if (node.placeholder != null) node.placeholder = prev;
+    });
+    translatedNodes = [];
     document.querySelectorAll("[" + NS + "-done]").forEach(function (el) {
-      var html = originalMap.get(el);
-      if (html != null) el.innerHTML = html;
       el.removeAttribute(NS + "-done");
     });
     pageState = "original";

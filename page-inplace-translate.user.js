@@ -1,0 +1,702 @@
+// ==UserScript==
+// @name         页译 · 原位翻译
+// @namespace    https://ccxbhdzdwg.github.io/safari-translate/
+// @version      1.1.0
+// @description  页面悬浮按钮、底部翻译卡片、选中翻译、整页原位翻译。配合 Safari Userscripts 使用。
+// @author       Jack工具
+// @match        *://*/*
+// @exclude      https://ccxbhdzdwg.github.io/safari-translate/*
+// @exclude      http://127.0.0.1/*
+// @exclude      http://localhost/*
+// @grant        none
+// @run-at       document-idle
+// @downloadURL  https://ccxbhdzdwg.github.io/safari-translate/page-inplace-translate.user.js
+// @updateURL    https://ccxbhdzdwg.github.io/safari-translate/page-inplace-translate.user.js
+// ==/UserScript==
+
+(function () {
+  "use strict";
+  if (window.__YEYI_TRANSLATE__) return;
+  window.__YEYI_TRANSLATE__ = true;
+
+  var NS = "yeyi";
+  var STORE = "yeyi-translate-settings-v2";
+  var defaults = {
+    targetLang: "zh-CN",
+    showSelectionButton: true,
+    autoSuggest: true,
+    hideFabGlobal: false,
+    hideFabHosts: {},
+    engine: "auto",
+    deepseekKey: "",
+    deepseekBase: "https://api.deepseek.com"
+  };
+
+  function loadSettings() {
+    try {
+      return Object.assign({}, defaults, JSON.parse(localStorage.getItem(STORE) || "{}"));
+    } catch (e) {
+      return Object.assign({}, defaults);
+    }
+  }
+  function saveSettings() {
+    localStorage.setItem(STORE, JSON.stringify(settings));
+  }
+  var settings = loadSettings();
+
+  function hostKey() {
+    try { return location.hostname; } catch (e) { return ""; }
+  }
+  function fabHidden() {
+    if (settings.hideFabGlobal) return true;
+    var h = hostKey();
+    return !!(settings.hideFabHosts && settings.hideFabHosts[h]);
+  }
+
+  function normalizeLang(code) {
+    if (!code) return "";
+    var c = String(code).replace("_", "-");
+    var low = c.toLowerCase();
+    if (low.indexOf("zh") === 0) {
+      if (/tw|hk|hant/.test(low)) return "zh-TW";
+      return "zh-CN";
+    }
+    return low.split("-")[0];
+  }
+  function langLabel(code) {
+    var map = {
+      "zh-CN": "中文（简体）",
+      "zh-TW": "中文（繁体）",
+      en: "英语",
+      "en-US": "英语（美国）",
+      ja: "日语",
+      ko: "韩语",
+      fr: "法语",
+      de: "德语",
+      es: "西班牙语",
+      ru: "俄语"
+    };
+    return map[code] || map[normalizeLang(code)] || code || "未知";
+  }
+  function targetLabel() {
+    return langLabel(settings.targetLang);
+  }
+  function bingTarget(lang) {
+    if (lang === "zh-CN") return "zh-Hans";
+    if (lang === "zh-TW") return "zh-Hant";
+    return normalizeLang(lang) || "zh-Hans";
+  }
+  function googleTarget(lang) {
+    if (lang === "zh-CN") return "zh-CN";
+    if (lang === "zh-TW") return "zh-TW";
+    return normalizeLang(lang) || "zh-CN";
+  }
+
+  // ---- engines (no secrets baked in) ----
+  async function translateBing(texts, to, from) {
+    var auth = await fetch("https://edge.microsoft.com/translate/auth", { credentials: "omit", cache: "no-store" });
+    if (!auth.ok) throw new Error("微软鉴权失败");
+    var token = (await auth.text()).trim();
+    if (!token) throw new Error("微软令牌为空");
+    var params = new URLSearchParams({ "api-version": "3.0", to: bingTarget(to) });
+    if (from && from !== "auto") params.set("from", bingTarget(from));
+    var res = await fetch("https://api-edge.cognitive.microsofttranslator.com/translate?" + params.toString(), {
+      method: "POST",
+      credentials: "omit",
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify(texts.map(function (Text) { return { Text: Text }; }))
+    });
+    if (!res.ok) throw new Error("微软翻译 HTTP " + res.status);
+    var data = await res.json();
+    return data.map(function (row) {
+      return (row.translations && row.translations[0] && row.translations[0].text) || "";
+    });
+  }
+
+  async function translateGoogleOne(text, to, from) {
+    var params = new URLSearchParams({
+      client: "gtx",
+      sl: from && from !== "auto" ? from : "auto",
+      tl: googleTarget(to),
+      dt: "t",
+      q: text
+    });
+    var res = await fetch("https://translate.googleapis.com/translate_a/single?" + params.toString(), {
+      credentials: "omit",
+      cache: "no-store"
+    });
+    if (!res.ok) throw new Error("谷歌翻译 HTTP " + res.status);
+    var data = await res.json();
+    if (!Array.isArray(data) || !Array.isArray(data[0])) throw new Error("谷歌返回异常");
+    return data[0].map(function (part) { return part[0]; }).join("");
+  }
+
+  async function translateGoogle(texts, to, from) {
+    var out = [];
+    for (var i = 0; i < texts.length; i++) out.push(await translateGoogleOne(texts[i], to, from));
+    return out;
+  }
+
+  async function translateDeepseek(texts, to, from) {
+    var key = (settings.deepseekKey || "").trim();
+    if (!key) throw new Error("未填写 DeepSeek Key");
+    var base = (settings.deepseekBase || "https://api.deepseek.com").replace(/\/$/, "");
+    var joined = texts.map(function (t, i) { return "[" + (i + 1) + "] " + t; }).join("\n");
+    var prompt =
+      "将下列文本翻译成" + targetLabel() + "。只输出译文，保持相同的 [编号] 前缀，不要解释。\n" + joined;
+    var res = await fetch(base + "/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + key
+      },
+      body: JSON.stringify({
+        model: "deepseek-chat",
+        temperature: 0.2,
+        messages: [
+          { role: "system", content: "你是翻译引擎，只输出译文。" },
+          { role: "user", content: prompt }
+        ]
+      })
+    });
+    if (!res.ok) throw new Error("DeepSeek HTTP " + res.status);
+    var data = await res.json();
+    var content = (((data.choices || [])[0] || {}).message || {}).content || "";
+    var map = {};
+    content.split(/\n+/).forEach(function (line) {
+      var m = line.match(/^\s*\[(\d+)\]\s*(.*)$/);
+      if (m) map[Number(m[1])] = m[2];
+    });
+    return texts.map(function (t, i) { return map[i + 1] != null ? map[i + 1] : (i === 0 ? content.trim() : ""); });
+  }
+
+  async function translateBatch(texts, to, from) {
+    var cleaned = texts.map(function (t) { return t == null ? "" : String(t); });
+    if (typeof window.__YEYI_MOCK_TRANSLATE__ === "function") {
+      return window.__YEYI_MOCK_TRANSLATE__(cleaned, to, from);
+    }
+    var order;
+    if (settings.engine === "bing") order = [translateBing];
+    else if (settings.engine === "google") order = [translateGoogle];
+    else if (settings.engine === "deepseek") order = [translateDeepseek];
+    else if ((settings.deepseekKey || "").trim()) order = [translateDeepseek, translateBing, translateGoogle];
+    else order = [translateBing, translateGoogle];
+
+    var lastErr;
+    for (var i = 0; i < order.length; i++) {
+      try { return await order[i](cleaned, to, from || "auto"); }
+      catch (e) { lastErr = e; }
+    }
+    throw lastErr || new Error("翻译失败");
+  }
+
+  async function translateText(text, to, from) {
+    var out = await translateBatch([text], to, from);
+    return out[0];
+  }
+
+  // ---- page walk ----
+  var BLOCK_SEL = "p, h1, h2, h3, h4, h5, h6, li, dd, dt, blockquote, figcaption, td, th, summary, legend, a, span, div";
+  var pageState = "original";
+  var originalMap = new WeakMap();
+  var abortFlag = false;
+  var pageLang = "";
+
+  function visible(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.closest("script,style,noscript,svg,code,textarea,input,select,button,[" + NS + "-root],." + NS + "-ui")) return false;
+    if (el.closest("[" + NS + "-skip]")) return false;
+    var st = getComputedStyle(el);
+    if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0) return false;
+    return true;
+  }
+
+  function collectBlocks(root) {
+    var candidates = root.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, dd, dt, blockquote, figcaption, td, th, summary");
+    var nodes = [];
+    candidates.forEach(function (el) {
+      if (!visible(el)) return;
+      var text = (el.innerText || "").trim();
+      if (text.length < 2) return;
+      var childBlocks = el.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, dd, dt, blockquote, figcaption, td, th, summary");
+      var childHas = false;
+      childBlocks.forEach(function (c) {
+        if (c !== el && (c.innerText || "").trim().length > 1) childHas = true;
+      });
+      if (childHas) return;
+      nodes.push(el);
+    });
+    // fallback: short pages with only anchors/titles
+    if (nodes.length < 3) {
+      root.querySelectorAll("a, span, div").forEach(function (el) {
+        if (!visible(el) || el.childElementCount > 2) return;
+        var text = (el.innerText || "").trim();
+        if (text.length < 8 || text.length > 180) return;
+        if (/Access|PDF|Export|citation/i.test(text) && text.length < 20) return;
+        if (nodes.indexOf(el) >= 0) return;
+        var nested = false;
+        nodes.forEach(function (n) { if (n.contains(el) || el.contains(n)) nested = true; });
+        if (!nested) nodes.push(el);
+      });
+    }
+    return nodes;
+  }
+
+  function detectPageLanguage() {
+    var htmlLang = normalizeLang(document.documentElement.lang || document.documentElement.getAttribute("xml:lang") || "");
+    var sample = (document.body && document.body.innerText ? document.body.innerText : "").slice(0, 1200);
+    var cjk = (sample.match(/[\u4e00-\u9fff]/g) || []).length;
+    var latin = (sample.match(/[A-Za-z]/g) || []).length;
+    if (htmlLang) {
+      pageLang = htmlLang === "en" ? "en-US" : htmlLang;
+      return pageLang;
+    }
+    if (cjk > 30 && cjk > latin * 0.4) { pageLang = "zh-CN"; return pageLang; }
+    if (latin > 40) { pageLang = "en-US"; return pageLang; }
+    pageLang = htmlLang || "en-US";
+    return pageLang;
+  }
+
+  function needsSuggest() {
+    if (!settings.autoSuggest) return false;
+    var pl = normalizeLang(detectPageLanguage());
+    var tl = normalizeLang(settings.targetLang);
+    if (!pl) return true;
+    if (pl === tl) return false;
+    if (pl.indexOf("zh") === 0 && tl.indexOf("zh") === 0) return false;
+    return true;
+  }
+
+  async function translatePage() {
+    abortFlag = false;
+    var blocks = collectBlocks(document.body);
+    if (!blocks.length) {
+      setCardState("idle", "没有找到可翻译的段落");
+      return;
+    }
+    setCardState("progress", "正在翻译为" + targetLabel() + "…");
+    showCard(true);
+    try {
+      var chunkSize = 12;
+      for (var i = 0; i < blocks.length; i += chunkSize) {
+        if (abortFlag) {
+          setCardState("idle", "已停止");
+          return;
+        }
+        var slice = blocks.slice(i, i + chunkSize);
+        var texts = slice.map(function (el) {
+          if (!originalMap.has(el)) originalMap.set(el, el.innerHTML);
+          return (el.innerText || "").trim();
+        });
+        var translated = await translateBatch(texts, settings.targetLang, "auto");
+        if (abortFlag) {
+          setCardState("idle", "已停止");
+          return;
+        }
+        slice.forEach(function (el, idx) {
+          var t = translated[idx];
+          if (!t) return;
+          if (el.childElementCount === 0) el.textContent = t;
+          else {
+            el.innerHTML = "";
+            var span = document.createElement("span");
+            span.className = NS + "-t";
+            span.textContent = t;
+            el.appendChild(span);
+          }
+          el.setAttribute(NS + "-done", "1");
+        });
+        var pct = Math.min(99, Math.round(((i + slice.length) / blocks.length) * 100));
+        setProgress(pct);
+      }
+      pageState = "translated";
+      setProgress(100);
+      setCardState("done", "已翻译为" + targetLabel());
+      updateFab();
+    } catch (e) {
+      var msg = (e && e.message) ? e.message : String(e);
+      if (/Failed to fetch|NetworkError|Load failed|网络/i.test(msg)) {
+        setCardState("offline", "无网络连接");
+      } else {
+        setCardState("offline", "翻译失败：" + msg);
+      }
+    }
+  }
+
+  function showOriginal() {
+    document.querySelectorAll("[" + NS + "-done]").forEach(function (el) {
+      var html = originalMap.get(el);
+      if (html != null) el.innerHTML = html;
+      el.removeAttribute(NS + "-done");
+    });
+    pageState = "original";
+    setCardState("idle", "");
+    showCard(false);
+    updateFab();
+  }
+
+  // ---- UI ----
+  function ensureRoot() {
+    var root = document.getElementById(NS + "-root");
+    if (root) return root;
+    root = document.createElement("div");
+    root.id = NS + "-root";
+    root.className = NS + "-ui";
+    root.setAttribute(NS + "-skip", "1");
+    root.setAttribute(NS + "-root", "1");
+    Object.assign(root.style, {
+      all: "initial",
+      position: "fixed",
+      zIndex: "2147483646",
+      left: "0",
+      top: "0",
+      width: "0",
+      height: "0",
+      fontFamily: "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif"
+    });
+    document.documentElement.appendChild(root);
+    var style = document.createElement("style");
+    style.textContent = [
+      "." + NS + "-ui,." + NS + "-ui *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}",
+      "#" + NS + "-fab{position:fixed;right:10px;top:42%;z-index:2147483647;width:52px;height:52px;border-radius:26px;border:0;",
+      "background:linear-gradient(145deg,#16c47a,#0aa86a);color:#fff;font-size:18px;font-weight:800;",
+      "box-shadow:0 8px 22px rgba(0,0,0,.28);display:flex;align-items:center;justify-content:center}",
+      "#" + NS + "-fab .mark{width:28px;height:28px;border-radius:8px;background:rgba(255,255,255,.2);display:flex;align-items:center;justify-content:center;font-size:14px}",
+      "#" + NS + "-card{position:fixed;left:12px;right:12px;bottom:18px;z-index:2147483647;display:none;",
+      "padding:12px;border-radius:16px;background:rgba(255,255,255,.98);color:#111;box-shadow:0 12px 36px rgba(0,0,0,.28)}",
+      "#" + NS + "-card .row{display:flex;align-items:center;gap:10px}",
+      "#" + NS + "-card .logo{width:28px;height:28px;border-radius:8px;background:linear-gradient(145deg,#16c47a,#0aa86a);color:#fff;",
+      "display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:800;flex:0 0 auto}",
+      "#" + NS + "-card .title{flex:1;min-width:0;font-size:15px;font-weight:600}",
+      "#" + NS + "-card .iconbtn{border:0;background:transparent;font-size:18px;line-height:1;padding:4px 6px;color:#666}",
+      "#" + NS + "-card .progwrap{display:none;align-items:center;gap:8px;margin-top:10px}",
+      "#" + NS + "-card .bar{flex:1;height:8px;border-radius:999px;background:#e8e8ed;overflow:hidden}",
+      "#" + NS + "-card .bar > i{display:block;height:100%;width:0%;background:linear-gradient(90deg,#16c47a,#3ec6ff);border-radius:999px}",
+      "#" + NS + "-card .stop{border:0;border-radius:999px;padding:6px 12px;background:#ececf0;font-size:13px;font-weight:600}",
+      "#" + NS + "-card .actions{display:none;margin-top:10px;gap:8px;align-items:center}",
+      "#" + NS + "-card .go{flex:1;border:0;border-radius:999px;padding:12px 14px;font-size:15px;font-weight:700;color:#fff;",
+      "background:linear-gradient(90deg,#16c47a,#2ec4ff)}",
+      "#" + NS + "-card .lang{border:1px solid #e5e5ea;border-radius:12px;padding:8px 10px;background:#fff;font-size:14px;min-width:64px}",
+      "#" + NS + "-selbtn{position:fixed;z-index:2147483647;display:none;width:36px;height:36px;border-radius:18px;border:0;",
+      "background:linear-gradient(145deg,#16c47a,#0aa86a);color:#fff;font-size:14px;font-weight:800;box-shadow:0 6px 18px rgba(0,0,0,.25)}",
+      "#" + NS + "-panel{position:fixed;left:12px;right:12px;bottom:18px;z-index:2147483647;display:none;padding:14px;",
+      "border-radius:16px;background:rgba(255,255,255,.98);color:#111;box-shadow:0 12px 36px rgba(0,0,0,.28);max-height:42vh;overflow:auto}",
+      "#" + NS + "-panel .src{font-size:12px;color:#666;margin-bottom:6px;white-space:pre-wrap}",
+      "#" + NS + "-panel .dst{font-size:16px;font-weight:600;white-space:pre-wrap}",
+      "#" + NS + "-panel .hint{margin-top:8px;font-size:11px;color:#888}",
+      "#" + NS + "-sheet{position:fixed;left:10px;right:10px;top:12vh;bottom:12px;z-index:2147483647;display:none;",
+      "padding:14px 14px 18px;border-radius:18px;background:#fff;color:#111;box-shadow:0 18px 48px rgba(0,0,0,.35);overflow:auto}",
+      "#" + NS + "-sheet h3{margin:0;text-align:center;font-size:17px}",
+      "#" + NS + "-sheet .done{position:absolute;right:12px;top:12px;width:28px;height:28px;border-radius:14px;border:0;background:#0a84ff;color:#fff}",
+      "#" + NS + "-sheet .meta{display:flex;gap:10px;align-items:flex-start;margin:16px 0 12px}",
+      "#" + NS + "-sheet .meta .logo{width:34px;height:34px;border-radius:10px;background:linear-gradient(145deg,#16c47a,#0aa86a);color:#fff;",
+      "display:flex;align-items:center;justify-content:center;font-weight:800}",
+      "#" + NS + "-sheet .meta .pl{font-weight:700;font-size:15px}",
+      "#" + NS + "-sheet .meta .url{font-size:12px;color:#888;word-break:break-all}",
+      "#" + NS + "-sheet .primary{display:flex;gap:8px;align-items:center;margin-bottom:14px}",
+      "#" + NS + "-sheet .primary .go{flex:1;border:0;border-radius:999px;padding:12px 14px;font-size:15px;font-weight:700;color:#fff;",
+      "background:linear-gradient(90deg,#16c47a,#2ec4ff)}",
+      "#" + NS + "-sheet .sec{font-size:13px;color:#666;margin:10px 0 6px}",
+      "#" + NS + "-sheet .seg{display:flex;background:#f2f2f7;border-radius:10px;padding:3px;gap:2px}",
+      "#" + NS + "-sheet .seg span{flex:1;text-align:center;padding:8px 4px;border-radius:8px;font-size:13px;color:#888}",
+      "#" + NS + "-sheet .seg span.on{background:#fff;color:#111;font-weight:700;box-shadow:0 1px 3px rgba(0,0,0,.08)}",
+      "#" + NS + "-sheet label.row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid #eee;font-size:14px}",
+      "#" + NS + "-sheet input[type=password],#" + NS + "-sheet input[type=text],#" + NS + "-sheet select{width:100%;padding:8px 10px;border-radius:10px;border:1px solid #ddd;margin:4px 0 8px}",
+      "#" + NS + "-toast{position:fixed;left:50%;top:16%;transform:translateX(-50%);z-index:2147483647;display:none;max-width:80vw;",
+      "padding:8px 12px;border-radius:10px;background:rgba(0,0,0,.82);color:#fff;font-size:13px}"
+    ].join("");
+    root.appendChild(style);
+
+    var fab = document.createElement("button");
+    fab.id = NS + "-fab";
+    fab.type = "button";
+    fab.innerHTML = '<span class="mark">译</span>';
+    root.appendChild(fab);
+
+    var card = document.createElement("div");
+    card.id = NS + "-card";
+    card.innerHTML = ""
+      + '<div class="row">'
+      + '<div class="logo">译</div>'
+      + '<div class="title" id="' + NS + '-card-title">翻译为' + targetLabel() + '</div>'
+      + '<button type="button" class="iconbtn" data-act="gear" title="设置">⚙</button>'
+      + '<button type="button" class="iconbtn" data-act="close" title="关闭">×</button>'
+      + "</div>"
+      + '<div class="progwrap" id="' + NS + '-progwrap"><div class="bar"><i id="' + NS + '-bar"></i></div>'
+      + '<button type="button" class="stop" data-act="stop">停止</button></div>'
+      + '<div class="actions" id="' + NS + '-actions"><button type="button" class="go" data-act="translate">翻译为' + targetLabel() + '</button>'
+      + '<select class="lang" data-k="targetLang" id="' + NS + '-card-lang">'
+      + '<option value="zh-CN">中文（简体）</option><option value="zh-TW">中文（繁体）</option><option value="en">英语</option>'
+      + '<option value="ja">日语</option><option value="ko">韩语</option></select></div>';
+    root.appendChild(card);
+
+    var selBtn = document.createElement("button");
+    selBtn.id = NS + "-selbtn";
+    selBtn.type = "button";
+    selBtn.textContent = "译";
+    root.appendChild(selBtn);
+
+    var panel = document.createElement("div");
+    panel.id = NS + "-panel";
+    panel.innerHTML = '<div class="src"></div><div class="dst"></div><div class="hint">点面板外关闭</div>';
+    root.appendChild(panel);
+
+    var sheet = document.createElement("div");
+    sheet.id = NS + "-sheet";
+    sheet.innerHTML = ""
+      + '<button type="button" class="done" data-act="close-sheet">✓</button>'
+      + "<h3>页译</h3>"
+      + '<div class="meta"><div class="logo">译</div><div><div class="pl" id="' + NS + '-pl"></div>'
+      + '<div class="url" id="' + NS + '-url"></div></div></div>'
+      + '<div class="primary"><button type="button" class="go" data-act="translate">翻译为' + targetLabel() + '</button>'
+      + '<select class="lang" data-k="targetLang">'
+      + '<option value="zh-CN">中文（简体）</option><option value="zh-TW">中文（繁体）</option><option value="en">英语</option>'
+      + '<option value="ja">日语</option><option value="ko">韩语</option></select></div>'
+      + '<div class="sec">翻译</div><div class="seg"><span class="on">基础</span><span>高级 🔒</span><span>AI 🔒</span></div>'
+      + '<div class="sec">页面翻译选项</div>'
+      + '<label class="row">随时将此页语言译为目标语言 <input type="checkbox" data-k="autoSuggest"></label>'
+      + '<label class="row">选中文本上的按钮 <input type="checkbox" data-k="showSelectionButton"></label>'
+      + '<div class="sec">整页翻译按钮</div>'
+      + '<label class="row" id="' + NS + '-hide-host-label">在此网站上隐藏 <input type="checkbox" data-k="hideFabHost"></label>'
+      + '<label class="row">在所有网站上隐藏 <input type="checkbox" data-k="hideFabGlobal"></label>'
+      + '<div class="sec">引擎（国内不开代理建议填 DeepSeek）</div>'
+      + '<select data-k="engine"><option value="auto">自动</option><option value="bing">微软（免 Key）</option>'
+      + '<option value="google">谷歌（免 Key，国内常需代理）</option><option value="deepseek">DeepSeek（需自备 Key）</option></select>'
+      + '<div class="sec">DeepSeek API Key（只存在本机，不会上传到我们的页面）</div>'
+      + '<input type="password" data-k="deepseekKey" placeholder="sk-..." autocomplete="off">'
+      + '<button type="button" class="go" data-act="orig" style="width:100%;margin-top:10px;background:#444">显示原文</button>';
+    root.appendChild(sheet);
+
+    var toast = document.createElement("div");
+    toast.id = NS + "-toast";
+    root.appendChild(toast);
+    return root;
+  }
+
+  function $(id) { return document.getElementById(id); }
+
+  function toast(msg) {
+    ensureRoot();
+    var el = $(NS + "-toast");
+    el.textContent = msg;
+    el.style.display = "block";
+    clearTimeout(toast._t);
+    toast._t = setTimeout(function () { el.style.display = "none"; }, 2200);
+  }
+
+  function showCard(on) {
+    ensureRoot();
+    $(NS + "-card").style.display = on ? "block" : "none";
+  }
+  function setProgress(pct) {
+    var bar = $(NS + "-bar");
+    if (bar) bar.style.width = pct + "%";
+  }
+  function setCardState(state, title) {
+    ensureRoot();
+    var t = $(NS + "-card-title");
+    var prog = $(NS + "-progwrap");
+    var actions = $(NS + "-actions");
+    if (title) t.textContent = title;
+    if (state === "progress") {
+      prog.style.display = "flex";
+      actions.style.display = "none";
+      showCard(true);
+    } else if (state === "offline" || state === "idle") {
+      prog.style.display = "none";
+      actions.style.display = "flex";
+      if (state === "offline" && !title) t.textContent = "无网络连接";
+      if (state === "idle" && !title) t.textContent = "翻译为" + targetLabel();
+      var go = actions.querySelector(".go");
+      if (go) go.textContent = pageState === "translated" ? "显示原文" : ("翻译为" + targetLabel());
+      showCard(true);
+    } else if (state === "done") {
+      prog.style.display = "none";
+      actions.style.display = "flex";
+      var go2 = actions.querySelector(".go");
+      if (go2) go2.textContent = "显示原文";
+      showCard(true);
+    }
+  }
+
+  function updateFab() {
+    ensureRoot();
+    $(NS + "-fab").style.display = fabHidden() ? "none" : "flex";
+  }
+
+  function syncSheet() {
+    ensureRoot();
+    detectPageLanguage();
+    $(NS + "-pl").textContent = "此页面的语言为" + langLabel(pageLang);
+    $(NS + "-url").textContent = location.hostname;
+    var hideLabel = $(NS + "-hide-host-label");
+    if (hideLabel) hideLabel.firstChild.textContent = "在 " + location.hostname + " 上隐藏 ";
+    $(NS + "-sheet").querySelectorAll("[data-k]").forEach(function (el) {
+      var k = el.getAttribute("data-k");
+      if (k === "hideFabHost") {
+        el.checked = !!(settings.hideFabHosts && settings.hideFabHosts[hostKey()]);
+        return;
+      }
+      if (el.type === "checkbox") el.checked = !!settings[k];
+      else if (k === "deepseekKey") el.value = settings.deepseekKey || "";
+      else el.value = settings[k];
+    });
+    $(NS + "-sheet").querySelectorAll(".primary .go, #" + NS + "-card .go").forEach(function (b) {
+      if (b && b.getAttribute("data-act") === "translate") b.textContent = "翻译为" + targetLabel();
+    });
+  }
+
+  function openSheet(on) {
+    ensureRoot();
+    if (on) syncSheet();
+    $(NS + "-sheet").style.display = on ? "block" : "none";
+  }
+
+  function hideSelectionUi() {
+    var btn = $(NS + "-selbtn");
+    var panel = $(NS + "-panel");
+    if (btn) btn.style.display = "none";
+    if (panel) panel.style.display = "none";
+  }
+
+  async function showSelectionPanel(text) {
+    ensureRoot();
+    var panel = $(NS + "-panel");
+    panel.style.display = "block";
+    panel.querySelector(".src").textContent = text;
+    panel.querySelector(".dst").textContent = "翻译中…";
+    $(NS + "-selbtn").style.display = "none";
+    try {
+      panel.querySelector(".dst").textContent = await translateText(text, settings.targetLang, "auto");
+    } catch (e) {
+      panel.querySelector(".dst").textContent = "失败：" + ((e && e.message) || e);
+    }
+  }
+
+  function placeSelectionButton() {
+    if (!settings.showSelectionButton) { hideSelectionUi(); return; }
+    var sel = window.getSelection && window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) { $(NS + "-selbtn").style.display = "none"; return; }
+    var text = String(sel).trim();
+    if (!text || text.length > 2000) { $(NS + "-selbtn").style.display = "none"; return; }
+    var anchor = sel.anchorNode && sel.anchorNode.parentElement;
+    if (anchor && anchor.closest("#" + NS + "-root")) return;
+    window.__YEYI_LAST_SELECTION = text;
+    var rect = sel.getRangeAt(0).getBoundingClientRect();
+    if (!rect || (rect.width === 0 && rect.height === 0)) return;
+    ensureRoot();
+    var btn = $(NS + "-selbtn");
+    btn.style.display = "block";
+    btn.style.top = Math.max(8, Math.min(window.innerHeight - 48, rect.top - 44)) + "px";
+    btn.style.left = Math.max(8, Math.min(window.innerWidth - 48, rect.left + rect.width / 2 - 18)) + "px";
+  }
+
+  function bindUi() {
+    ensureRoot();
+    $(NS + "-fab").addEventListener("click", function () {
+      if (pageState === "translated") {
+        setCardState("done", "已翻译为" + targetLabel());
+      } else if (needsSuggest()) {
+        setCardState("idle", "翻译为" + targetLabel());
+      } else {
+        openSheet(true);
+        return;
+      }
+      showCard(true);
+      // also allow opening sheet via long-press alternative: second tap gear
+    });
+
+    $(NS + "-card").addEventListener("click", async function (e) {
+      var btn = e.target.closest("button");
+      if (!btn) return;
+      var act = btn.getAttribute("data-act");
+      if (act === "close") { showCard(false); return; }
+      if (act === "gear") { openSheet(true); return; }
+      if (act === "stop") { abortFlag = true; setCardState("idle", "已停止"); return; }
+      if (act === "translate") {
+        if (pageState === "translated") showOriginal();
+        else await translatePage();
+      }
+    });
+    $(NS + "-card").addEventListener("change", function (e) {
+      var el = e.target;
+      if (el && el.getAttribute("data-k") === "targetLang") {
+        settings.targetLang = el.value;
+        saveSettings();
+        setCardState("idle", "翻译为" + targetLabel());
+      }
+    });
+
+    $(NS + "-sheet").addEventListener("click", async function (e) {
+      var btn = e.target.closest("button");
+      if (!btn) return;
+      var act = btn.getAttribute("data-act");
+      if (act === "close-sheet") { openSheet(false); return; }
+      if (act === "translate") { openSheet(false); await translatePage(); return; }
+      if (act === "orig") { openSheet(false); showOriginal(); return; }
+    });
+    $(NS + "-sheet").addEventListener("change", function (e) {
+      var el = e.target;
+      var k = el.getAttribute("data-k");
+      if (!k) return;
+      if (k === "hideFabHost") {
+        settings.hideFabHosts = settings.hideFabHosts || {};
+        if (el.checked) settings.hideFabHosts[hostKey()] = true;
+        else delete settings.hideFabHosts[hostKey()];
+        saveSettings();
+        updateFab();
+        return;
+      }
+      if (el.type === "checkbox") settings[k] = el.checked;
+      else settings[k] = el.value;
+      saveSettings();
+      updateFab();
+    });
+
+    $(NS + "-selbtn").addEventListener("click", async function () {
+      var text = window.__YEYI_LAST_SELECTION || "";
+      if (!text.trim()) return;
+      await showSelectionPanel(text);
+    });
+
+    document.addEventListener("pointerdown", function (e) {
+      var t = e.target;
+      if (!(t instanceof Element)) return;
+      if (t.closest("#" + NS + "-panel, #" + NS + "-selbtn, #" + NS + "-sheet, #" + NS + "-fab, #" + NS + "-card")) return;
+      hideSelectionUi();
+      // do not auto-close sheet/card on outside for iOS accidental taps near chrome; sheet has check button
+    }, true);
+
+    var selTimer;
+    function onSel() {
+      clearTimeout(selTimer);
+      selTimer = setTimeout(placeSelectionButton, 120);
+    }
+    document.addEventListener("selectionchange", onSel);
+    document.addEventListener("mouseup", onSel);
+    document.addEventListener("touchend", onSel, { passive: true });
+  }
+
+  function boot() {
+    if (!document.body) return;
+    ensureRoot();
+    bindUi();
+    detectPageLanguage();
+    updateFab();
+    if (needsSuggest() && !fabHidden()) {
+      setCardState("idle", "翻译为" + targetLabel());
+      showCard(true);
+    }
+  }
+
+  // expose for bookmarklet / tests
+  window.YeyiTranslate = {
+    translatePage: translatePage,
+    showOriginal: showOriginal,
+    openSheet: openSheet,
+    settings: function () { return settings; }
+  };
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else boot();
+})();

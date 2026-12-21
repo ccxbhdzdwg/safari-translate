@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>页译 · iPhone Safari 原位翻译</title>
+<style>
+:root{color-scheme:light dark}
+body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB",sans-serif;margin:0 auto;padding:20px 16px 56px;max-width:720px;line-height:1.55}
+h1{font-size:1.45rem;margin:0 0 8px}
+h2{font-size:1.08rem;margin:26px 0 8px}
+.card{border:1px solid color-mix(in srgb,CanvasText 14%,transparent);border-radius:14px;padding:14px;margin:12px 0;background:color-mix(in srgb,Canvas 92%,CanvasText 8%)}
+.btn{display:inline-block;padding:10px 14px;border-radius:999px;background:#0aa86a;color:#fff;text-decoration:none;font-weight:700;margin:4px 6px 4px 0}
+.btn.secondary{background:color-mix(in srgb,CanvasText 14%,transparent);color:inherit}
+.muted{opacity:.78;font-size:.92em}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.85em;word-break:break-all}
+.warn{border-radius:12px;padding:10px 12px;background:#fff6e5;color:#5c4300}
+@media (prefers-color-scheme:dark){.warn{background:#3a2e12;color:#ffe6a8}}
+ol{padding-left:1.2em}
+</style>
+</head>
+<body>
+<h1>页译 · 原位翻译</h1>
+<p class="muted">在当前网页里原位翻译：右侧绿色悬浮「译」按钮、底部翻译卡片（进度/停止/无网络）、选中文字旁的翻译按钮、设置面板。交互对照常见 Safari 翻译扩展，但不使用其名称、图标或素材。</p>
+
+<div class="card">
+<strong>现在就能在 iPhone 上启用（推荐）</strong>
+<p>安装 App Store 里的开源 Safari 扩展宿主 <b>Userscripts</b>（quoid，id 1463298887），再装我们的用户脚本。脚本会注入当前网站，直接读取页面并在原位置改字。</p>
+<p>
+  <a class="btn" href="https://apps.apple.com/app/userscripts/id1463298887">1. 安装 Userscripts</a>
+  <a class="btn secondary" href="./page-inplace-translate.user.js">2. 安装「页译」脚本</a>
+</p>
+<p class="mono">脚本直链：https://ccxbhdzdwg.github.io/safari-translate/page-inplace-translate.user.js</p>
+</div>
+
+<h2>iPhone 步骤</h2>
+<ol>
+<li>安装并打开一次 <b>Userscripts</b>。</li>
+<li><b>设置 → App → Safari → 扩展</b>：打开 Userscripts，权限建议「所有网站」「始终允许」。</li>
+<li>Safari 打开本页，点「安装页译脚本」（地址必须以 <span class="mono">.user.js</span> 结尾）。</li>
+<li>点地址栏 <b>Aa → Userscripts</b>，确认安装。</li>
+<li>打开任意外文网页：右侧有绿色「译」；点它出现底部卡片；选中文字旁会出现「译」。卡片里 ⚙ 打开设置。</li>
+</ol>
+
+<div class="warn">
+<p><b>翻译接口（不开代理）</b>：默认依次尝试 <b>微软翻译</b>（免 Key）和 <b>谷歌免费接口</b>（免 Key，国内校园网常被墙）。若你像录屏里一样没挂梯子，建议在设置里把引擎改成 <b>DeepSeek</b>，并粘贴你自己的 API Key（只存在手机本地，不会写进我们的仓库或页面源码）。DeepSeek 接口一般在国内可直接访问。</p>
+</div>
+
+<h2>补充：书签脚本</h2>
+<div class="card">
+<p>不装 Userscripts 时，可用书签在<strong>当前页</strong>注入同一套原位翻译（每次打开新页面通常要再点一次书签）。</p>
+<p><a class="btn secondary" href="./bookmarklet.html">书签脚本安装说明</a></p>
+</div>
+
+<h2>对照了哪些交互</h2>
+<ul>
+<li>右侧圆形悬浮按钮</li>
+<li>底部卡片：正在翻译… + 进度条 + 停止；失败/无网时显示「无网络连接」和大按钮 + 目标语言</li>
+<li>设置面板：页面语言与网址、翻译按钮、基础档、自动建议、选中按钮、按站/全局隐藏悬浮钮</li>
+<li>选中文本旁的翻译按钮与译文面板</li>
+<li>整页原位翻译与显示原文</li>
+</ul>
+</body>
+</html>

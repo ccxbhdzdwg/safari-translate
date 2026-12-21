@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>页译 · 书签脚本</title>
+<style>
+body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;max-width:720px;margin:0 auto;padding:20px 16px 48px;line-height:1.55}
+.box{padding:12px;border-radius:12px;background:#f4f4f6;word-break:break-all;font-size:13px}
+a.big{display:inline-block;margin:12px 0;padding:12px 16px;border-radius:999px;background:#0aa86a;color:#fff;font-weight:700;text-decoration:none}
+</style>
+</head>
+<body>
+<h1>书签脚本</h1>
+<p>在 iPhone Safari：先把下面绿色按钮<b>添加到书签</b>（分享 → 添加书签）。然后打开任意网页，再从书签里点「页译」，即可在当前页注入原位翻译。</p>
+<p>若 iOS 把 javascript: 书签吞掉，请用「复制代码」后，编辑该书签的地址，粘贴整段代码。</p>
+<p><a class="big" id="bm" href="#">页译</a>
+<button type="button" id="copy">复制代码</button></p>
+<pre class="box" id="code"></pre>
+<p><a href="./">返回安装说明</a></p>
+<script>
+const src = new URL('./page-inplace-translate.user.js', location.href).href;
+const code = "javascript:(function(){if(window.__YEYI_TRANSLATE__){if(window.YeyiTranslate)window.YeyiTranslate.openSheet(true);return;}var s=document.createElement('script');s.src='" + src + "?t='+Date.now();s.onload=function(){};document.documentElement.appendChild(s);})();";
+document.getElementById('bm').href = code;
+document.getElementById('code').textContent = code;
+document.getElementById('copy').onclick = async () => {
+  await navigator.clipboard.writeText(code);
+  alert('已复制');
+};
+</script>
+</body>
+</html>

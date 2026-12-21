@@ -14,18 +14,23 @@ h2{font-size:1.08rem;margin:26px 0 8px}
 .btn.secondary{background:color-mix(in srgb,CanvasText 14%,transparent);color:inherit}
 .muted{opacity:.78;font-size:.92em}
 .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.85em;word-break:break-all}
+.ok{border-radius:12px;padding:10px 12px;background:#e6f7ee;color:#0b5132}
 .warn{border-radius:12px;padding:10px 12px;background:#fff6e5;color:#5c4300}
-@media (prefers-color-scheme:dark){.warn{background:#3a2e12;color:#ffe6a8}}
+@media (prefers-color-scheme:dark){.warn{background:#3a2e12;color:#ffe6a8}.ok{background:#123524;color:#b8f0d0}}
 ol{padding-left:1.2em}
 </style>
 </head>
 <body>
 <h1>页译 · 原位翻译</h1>
-<p class="muted">在当前网页里原位翻译：右侧绿色悬浮「译」按钮、底部翻译卡片（进度/停止/无网络）、选中文字旁的翻译按钮、设置面板。交互对照常见 Safari 翻译扩展，但不使用其名称、图标或素材。</p>
+<p class="muted">在当前打开的网页里原位翻译：右侧绿色悬浮「译」按钮、底部翻译卡片（进度 / 停止）、选中文字旁的「译」按钮、设置面板；整页翻译后可「显示原文」。</p>
+
+<div class="ok">
+<p><b>默认不需要 Key，也不需要梯子。</b>默认翻译引擎是<b>必应中国翻译（cn.bing.com）</b>，国内网络可以直接访问，不用填任何 Key。DeepSeek 只是可选项，不填也能用。</p>
+</div>
 
 <div class="card">
-<strong>现在就能在 iPhone 上启用（推荐）</strong>
-<p>安装 App Store 里的开源 Safari 扩展宿主 <b>Userscripts</b>（quoid，id 1463298887），再装我们的用户脚本。脚本会注入当前网站，直接读取页面并在原位置改字。</p>
+<strong>在 iPhone 上启用（需要 Userscripts）</strong>
+<p>iPhone 上的 Safari 扩展要装在 App 里。这里用 App Store 的开源扩展 <b>Userscripts</b>（开发者 quoid）来加载「页译」脚本。脚本由扩展注入当前网页，能直接读取页面文字并在原位置替换。</p>
 <p>
   <a class="btn" href="https://apps.apple.com/app/userscripts/id1463298887">1. 安装 Userscripts</a>
   <a class="btn secondary" href="./page-inplace-translate.user.js">2. 安装「页译」脚本</a>
@@ -35,30 +40,22 @@ ol{padding-left:1.2em}
 
 <h2>iPhone 步骤</h2>
 <ol>
-<li>安装并打开一次 <b>Userscripts</b>。</li>
-<li><b>设置 → App → Safari → 扩展</b>：打开 Userscripts，权限建议「所有网站」「始终允许」。</li>
-<li>Safari 打开本页，点「安装页译脚本」（地址必须以 <span class="mono">.user.js</span> 结尾）。</li>
-<li>点地址栏 <b>Aa → Userscripts</b>，确认安装。</li>
-<li>打开任意外文网页：右侧有绿色「译」；点它出现底部卡片；选中文字旁会出现「译」。卡片里 ⚙ 打开设置。</li>
+<li>在 App Store 安装 <b>Userscripts</b>，打开一次。</li>
+<li>打开 <b>设置 → App → Safari → 扩展</b>，打开 <b>Userscripts</b>，网站权限建议选「所有网站」「始终允许」。</li>
+<li>用 Safari 打开本页，点上面的「安装页译脚本」（地址以 <span class="mono">.user.js</span> 结尾）。</li>
+<li>点地址栏左侧的 <b>页面菜单 → Userscripts</b>，按提示安装脚本。</li>
+<li>打开任意外文网页：右侧会出现绿色「译」按钮，底部可能出现「翻译为中文（简体）」卡片。点「翻译为中文（简体）」整页原位翻译；选中一段文字，旁边会出现「译」按钮。</li>
 </ol>
 
 <div class="warn">
-<p><b>翻译接口（不开代理）</b>：默认依次尝试 <b>微软翻译</b>（免 Key）和 <b>谷歌免费接口</b>（免 Key，国内校园网常被墙）。若你像录屏里一样没挂梯子，建议在设置里把引擎改成 <b>DeepSeek</b>，并粘贴你自己的 API Key（只存在手机本地，不会写进我们的仓库或页面源码）。DeepSeek 接口一般在国内可直接访问。</p>
+<p><b>书签脚本目前不能用。</b>书签脚本运行在网页本身的环境里，没有扩展的跨域请求能力；必应中国翻译不允许其他网站的网页直接请求，所以书签方式会失败（实测卡片显示无法翻译）。请用上面的 Userscripts 方式。</p>
 </div>
 
-<h2>补充：书签脚本</h2>
-<div class="card">
-<p>不装 Userscripts 时，可用书签在<strong>当前页</strong>注入同一套原位翻译（每次打开新页面通常要再点一次书签）。</p>
-<p><a class="btn secondary" href="./bookmarklet.html">书签脚本安装说明</a></p>
-</div>
-
-<h2>对照了哪些交互</h2>
+<h2>已知限制</h2>
 <ul>
-<li>右侧圆形悬浮按钮</li>
-<li>底部卡片：正在翻译… + 进度条 + 停止；失败/无网时显示「无网络连接」和大按钮 + 目标语言</li>
-<li>设置面板：页面语言与网址、翻译按钮、基础档、自动建议、选中按钮、按站/全局隐藏悬浮钮</li>
-<li>选中文本旁的翻译按钮与译文面板</li>
-<li>整页原位翻译与显示原文</li>
+<li>少数网站设置了严格的内容安全策略，可能限制脚本运行，这类网站上可能不生效。</li>
+<li>必应中国翻译是公开网页接口，偶尔可能限流；这时可以稍后重试，或在设置里改用自备 Key 的 DeepSeek（可选）。</li>
+<li>PDF 页面、图片里的文字不能翻译。</li>
 </ul>
 </body>
 </html>

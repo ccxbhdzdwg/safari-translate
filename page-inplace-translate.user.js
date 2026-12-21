@@ -1,14 +1,16 @@
 // ==UserScript==
 // @name         页译 · 原位翻译
 // @namespace    https://ccxbhdzdwg.github.io/safari-translate/
-// @version      1.1.0
+// @version      1.2.0
 // @description  页面悬浮按钮、底部翻译卡片、选中翻译、整页原位翻译。配合 Safari Userscripts 使用。
 // @author       Jack工具
 // @match        *://*/*
 // @exclude      https://ccxbhdzdwg.github.io/safari-translate/*
-// @exclude      http://127.0.0.1/*
-// @exclude      http://localhost/*
-// @grant        none
+// @grant        GM.xmlHttpRequest
+// @grant        GM_xmlhttpRequest
+// @connect      cn.bing.com
+// @connect      api.deepseek.com
+// @inject-into  content
 // @run-at       document-idle
 // @downloadURL  https://ccxbhdzdwg.github.io/safari-translate/page-inplace-translate.user.js
 // @updateURL    https://ccxbhdzdwg.github.io/safari-translate/page-inplace-translate.user.js
@@ -20,7 +22,7 @@
   window.__YEYI_TRANSLATE__ = true;
 
   var NS = "yeyi";
-  var STORE = "yeyi-translate-settings-v2";
+  var STORE = "yeyi-translate-settings-v3";
   var defaults = {
     targetLang: "zh-CN",
     showSelectionButton: true,
@@ -92,49 +94,107 @@
     return normalizeLang(lang) || "zh-CN";
   }
 
-  // ---- engines (no secrets baked in) ----
-  async function translateBing(texts, to, from) {
-    var auth = await fetch("https://edge.microsoft.com/translate/auth", { credentials: "omit", cache: "no-store" });
-    if (!auth.ok) throw new Error("微软鉴权失败");
-    var token = (await auth.text()).trim();
-    if (!token) throw new Error("微软令牌为空");
-    var params = new URLSearchParams({ "api-version": "3.0", to: bingTarget(to) });
-    if (from && from !== "auto") params.set("from", bingTarget(from));
-    var res = await fetch("https://api-edge.cognitive.microsofttranslator.com/translate?" + params.toString(), {
-      method: "POST",
-      credentials: "omit",
-      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-      body: JSON.stringify(texts.map(function (Text) { return { Text: Text }; }))
-    });
-    if (!res.ok) throw new Error("微软翻译 HTTP " + res.status);
-    var data = await res.json();
-    return data.map(function (row) {
-      return (row.translations && row.translations[0] && row.translations[0].text) || "";
-    });
+  // ---- HTTP: prefer userscript GM bridge (bypasses CORS), fall back to fetch ----
+  function gmRequestFn() {
+    try {
+      if (typeof GM !== "undefined" && GM && typeof GM.xmlHttpRequest === "function") {
+        return function (d) { return GM.xmlHttpRequest(d); };
+      }
+    } catch (e) {}
+    try {
+      if (typeof GM_xmlhttpRequest === "function") return GM_xmlhttpRequest;
+    } catch (e) {}
+    return null;
   }
+  function hasGM() { return !!gmRequestFn(); }
 
-  async function translateGoogleOne(text, to, from) {
-    var params = new URLSearchParams({
-      client: "gtx",
-      sl: from && from !== "auto" ? from : "auto",
-      tl: googleTarget(to),
-      dt: "t",
-      q: text
-    });
-    var res = await fetch("https://translate.googleapis.com/translate_a/single?" + params.toString(), {
+  function httpRequest(opts) {
+    var gm = gmRequestFn();
+    if (gm) {
+      return new Promise(function (resolve, reject) {
+        try {
+          gm({
+            method: opts.method || "GET",
+            url: opts.url,
+            headers: opts.headers || {},
+            data: opts.body,
+            timeout: 25000,
+            anonymous: true,
+            onload: function (r) { resolve({ status: r.status, text: r.responseText || "" }); },
+            onerror: function () { reject(new Error("网络请求失败")); },
+            ontimeout: function () { reject(new Error("网络请求超时")); }
+          });
+        } catch (e) { reject(e); }
+      });
+    }
+    return fetch(opts.url, {
+      method: opts.method || "GET",
+      headers: opts.headers || {},
+      body: opts.body,
       credentials: "omit",
       cache: "no-store"
+    }).then(function (res) {
+      return res.text().then(function (txt) { return { status: res.status, text: txt }; });
     });
-    if (!res.ok) throw new Error("谷歌翻译 HTTP " + res.status);
-    var data = await res.json();
-    if (!Array.isArray(data) || !Array.isArray(data[0])) throw new Error("谷歌返回异常");
-    return data[0].map(function (part) { return part[0]; }).join("");
   }
 
-  async function translateGoogle(texts, to, from) {
-    var out = [];
-    for (var i = 0; i < texts.length; i++) out.push(await translateGoogleOne(texts[i], to, from));
-    return out;
+  // ---- default engine: 必应中国翻译 (no key) ----
+  var bingSession = null; // { ig, key, token, at }
+  async function getBingSession(force) {
+    if (!force && bingSession && Date.now() - bingSession.at < 25 * 60 * 1000) return bingSession;
+    var res = await httpRequest({ method: "GET", url: "https://cn.bing.com/translator" });
+    if (res.status !== 200) throw new Error("必应页面 HTTP " + res.status);
+    var html = res.text;
+    var igm = html.match(/IG:"([A-Z0-9]+)"/);
+    var pm = html.match(/params_AbusePreventionHelper\s*=\s*\[(\d+),\s*"([^"]+)"/);
+    if (!igm || !pm) throw new Error("必应页面参数解析失败");
+    bingSession = { ig: igm[1], key: pm[1], token: pm[2], at: Date.now() };
+    return bingSession;
+  }
+
+  async function bingPost(text, to) {
+    var s = await getBingSession(false);
+    var body = new URLSearchParams();
+    body.set("fromLang", "auto-detect");
+    body.set("to", bingTarget(to));
+    body.set("text", text);
+    body.set("token", s.token);
+    body.set("key", s.key);
+    var url = "https://cn.bing.com/ttranslatev3?isVertical=1&&IG=" + encodeURIComponent(s.ig) + "&IID=translator.5028";
+    var res = await httpRequest({
+      method: "POST",
+      url: url,
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: body.toString()
+    });
+    var data = null;
+    try { data = JSON.parse(res.text); } catch (e) {}
+    if (res.status !== 200 || !data || data.ShowCaptcha || !Array.isArray(data) || !data[0] || !data[0].translations) {
+      return null;
+    }
+    return (data[0].translations[0] && data[0].translations[0].text) || "";
+  }
+
+  var SEP = "\n";
+  async function bingBatch(texts, to) {
+    // join with newlines and split back; fall back to one-by-one if line count differs
+    var safe = texts.every(function (t) { return t.indexOf("\n") < 0; });
+    if (safe && texts.length > 1) {
+      var joined = texts.join(SEP);
+      var out = await bingPost(joined, to);
+      if (out == null) { await getBingSession(true); out = await bingPost(joined, to); }
+      if (out == null) throw new Error("必应翻译失败");
+      var parts = out.split(/\n/).map(function (x) { return x.trim(); });
+      if (parts.length === texts.length) return parts;
+    }
+    var res = [];
+    for (var i = 0; i < texts.length; i++) {
+      var one = await bingPost(texts[i].replace(/\s*\n\s*/g, " "), to);
+      if (one == null) { await getBingSession(true); one = await bingPost(texts[i].replace(/\s*\n\s*/g, " "), to); }
+      if (one == null) throw new Error("必应翻译失败");
+      res.push(one.trim());
+    }
+    return res;
   }
 
   async function translateDeepseek(texts, to, from) {
@@ -142,14 +202,11 @@
     if (!key) throw new Error("未填写 DeepSeek Key");
     var base = (settings.deepseekBase || "https://api.deepseek.com").replace(/\/$/, "");
     var joined = texts.map(function (t, i) { return "[" + (i + 1) + "] " + t; }).join("\n");
-    var prompt =
-      "将下列文本翻译成" + targetLabel() + "。只输出译文，保持相同的 [编号] 前缀，不要解释。\n" + joined;
-    var res = await fetch(base + "/chat/completions", {
+    var prompt = "将下列文本翻译成" + targetLabel() + "。只输出译文，保持相同的 [编号] 前缀，不要解释。\n" + joined;
+    var res = await httpRequest({
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: "Bearer " + key
-      },
+      url: base + "/chat/completions",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
       body: JSON.stringify({
         model: "deepseek-chat",
         temperature: 0.2,
@@ -159,8 +216,8 @@
         ]
       })
     });
-    if (!res.ok) throw new Error("DeepSeek HTTP " + res.status);
-    var data = await res.json();
+    if (res.status !== 200) throw new Error("DeepSeek HTTP " + res.status);
+    var data = JSON.parse(res.text);
     var content = (((data.choices || [])[0] || {}).message || {}).content || "";
     var map = {};
     content.split(/\n+/).forEach(function (line) {
@@ -172,22 +229,13 @@
 
   async function translateBatch(texts, to, from) {
     var cleaned = texts.map(function (t) { return t == null ? "" : String(t); });
-    if (typeof window.__YEYI_MOCK_TRANSLATE__ === "function") {
-      return window.__YEYI_MOCK_TRANSLATE__(cleaned, to, from);
+    if (settings.engine === "deepseek") return translateDeepseek(cleaned, to, from);
+    try {
+      return await bingBatch(cleaned, to);
+    } catch (e) {
+      if ((settings.deepseekKey || "").trim()) return translateDeepseek(cleaned, to, from);
+      throw e;
     }
-    var order;
-    if (settings.engine === "bing") order = [translateBing];
-    else if (settings.engine === "google") order = [translateGoogle];
-    else if (settings.engine === "deepseek") order = [translateDeepseek];
-    else if ((settings.deepseekKey || "").trim()) order = [translateDeepseek, translateBing, translateGoogle];
-    else order = [translateBing, translateGoogle];
-
-    var lastErr;
-    for (var i = 0; i < order.length; i++) {
-      try { return await order[i](cleaned, to, from || "auto"); }
-      catch (e) { lastErr = e; }
-    }
-    throw lastErr || new Error("翻译失败");
   }
 
   async function translateText(text, to, from) {
@@ -212,13 +260,13 @@
   }
 
   function collectBlocks(root) {
-    var candidates = root.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, dd, dt, blockquote, figcaption, td, th, summary");
+    var candidates = root.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, dd, dt, blockquote, figcaption, td, th, summary, .hatnote, .shortdescription");
     var nodes = [];
     candidates.forEach(function (el) {
       if (!visible(el)) return;
       var text = (el.innerText || "").trim();
       if (text.length < 2) return;
-      var childBlocks = el.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, dd, dt, blockquote, figcaption, td, th, summary");
+      var childBlocks = el.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, dd, dt, blockquote, figcaption, td, th, summary, .hatnote");
       var childHas = false;
       childBlocks.forEach(function (c) {
         if (c !== el && (c.innerText || "").trim().length > 1) childHas = true;
@@ -315,7 +363,9 @@
       updateFab();
     } catch (e) {
       var msg = (e && e.message) ? e.message : String(e);
-      if (/Failed to fetch|NetworkError|Load failed|网络/i.test(msg)) {
+      if (!hasGM() && /Failed to fetch|NetworkError|Load failed|access control|not allowed/i.test(msg)) {
+        setCardState("offline", "请通过 Userscripts 扩展使用（书签方式无法跨域请求）");
+      } else if (/Failed to fetch|NetworkError|Load failed|网络|超时/i.test(msg)) {
         setCardState("offline", "无网络连接");
       } else {
         setCardState("offline", "翻译失败：" + msg);
@@ -461,9 +511,9 @@
       + '<div class="sec">整页翻译按钮</div>'
       + '<label class="row" id="' + NS + '-hide-host-label">在此网站上隐藏 <input type="checkbox" data-k="hideFabHost"></label>'
       + '<label class="row">在所有网站上隐藏 <input type="checkbox" data-k="hideFabGlobal"></label>'
-      + '<div class="sec">引擎（国内不开代理建议填 DeepSeek）</div>'
-      + '<select data-k="engine"><option value="auto">自动</option><option value="bing">微软（免 Key）</option>'
-      + '<option value="google">谷歌（免 Key，国内常需代理）</option><option value="deepseek">DeepSeek（需自备 Key）</option></select>'
+      + '<div class="sec">引擎（默认必应中国，免 Key、国内可直连）</div>'
+      + '<select data-k="engine"><option value="auto">必应中国（默认，免 Key）</option>'
+      + '<option value="deepseek">DeepSeek（可选，需自备 Key）</option></select>'
       + '<div class="sec">DeepSeek API Key（只存在本机，不会上传到我们的页面）</div>'
       + '<input type="password" data-k="deepseekKey" placeholder="sk-..." autocomplete="off">'
       + '<button type="button" class="go" data-act="orig" style="width:100%;margin-top:10px;background:#444">显示原文</button>';

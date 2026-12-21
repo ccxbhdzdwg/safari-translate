@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         页译 · 原位翻译
 // @namespace    https://ccxbhdzdwg.github.io/safari-translate/
-// @version      1.2.0
+// @version      1.2.1
 // @description  页面悬浮按钮、底部翻译卡片、选中翻译、整页原位翻译。配合 Safari Userscripts 使用。
 // @author       Jack工具
 // @match        *://*/*
@@ -385,6 +385,42 @@
     updateFab();
   }
 
+
+  function raiseRoot(root) {
+    if (!root) return;
+    try {
+      if (typeof root.showPopover === "function") {
+        if (!root.hasAttribute("popover")) root.setAttribute("popover", "manual");
+        root.style.margin = "0";
+        root.style.border = "0";
+        root.style.padding = "0";
+        root.style.background = "transparent";
+        root.style.inset = "auto";
+        root.style.left = "0";
+        root.style.top = "0";
+        root.style.overflow = "visible";
+        if (!root.matches(":popover-open")) root.showPopover();
+      }
+    } catch (e) {}
+  }
+
+  function keepUiAlive() {
+    var root = document.getElementById(NS + "-root");
+    if (!root || !root.isConnected) {
+      if (root && root.parentNode) root.parentNode.removeChild(root);
+      // force rebuild if the page replaced the document contents
+      var stale = document.getElementById(NS + "-root");
+      if (stale && !stale.isConnected) stale.remove();
+      ensureRoot();
+      updateFab();
+      return;
+    }
+    if (root.parentNode !== document.documentElement) {
+      document.documentElement.appendChild(root);
+    }
+    raiseRoot(root);
+  }
+
   // ---- UI ----
   function ensureRoot() {
     var root = document.getElementById(NS + "-root");
@@ -405,6 +441,7 @@
       fontFamily: "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif"
     });
     document.documentElement.appendChild(root);
+    raiseRoot(root);
     var style = document.createElement("style");
     style.textContent = [
       "." + NS + "-ui,." + NS + "-ui *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}",
@@ -749,6 +786,16 @@
     settings: function () { return settings; }
   };
 
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
-  else boot();
+  function startKeepAlive() {
+    try {
+      var obs = new MutationObserver(function () { keepUiAlive(); });
+      obs.observe(document.documentElement, { childList: true, subtree: true });
+    } catch (e) {}
+    setInterval(keepUiAlive, 800);
+    window.addEventListener("load", keepUiAlive);
+    window.addEventListener("pageshow", keepUiAlive);
+  }
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { boot(); startKeepAlive(); });
+  else { boot(); startKeepAlive(); }
 })();

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         页译 · 原位翻译
 // @namespace    https://ccxbhdzdwg.github.io/safari-translate/
-// @version      1.2.2
+// @version      1.2.3
 // @description  页面悬浮按钮、底部翻译卡片、选中翻译、整页原位翻译。配合 Safari Userscripts 使用。
 // @author       Jack工具
 // @match        *://*/*
@@ -427,22 +427,38 @@
   }
 
 
+  function popoverOpen(root) {
+    try { return root.matches(":popover-open"); } catch (e) { return false; }
+  }
+
+  function dropPopover(root) {
+    if (!root || !root.hasAttribute("popover")) return;
+    try { if (popoverOpen(root) && root.hidePopover) root.hidePopover(); } catch (e) {}
+    root.removeAttribute("popover");
+  }
+
   function raiseRoot(root) {
     if (!root) return;
     try {
-      if (typeof root.showPopover === "function") {
-        if (!root.hasAttribute("popover")) root.setAttribute("popover", "manual");
-        root.style.margin = "0";
-        root.style.border = "0";
-        root.style.padding = "0";
-        root.style.background = "transparent";
-        root.style.inset = "auto";
-        root.style.left = "0";
-        root.style.top = "0";
-        root.style.overflow = "visible";
-        if (!root.matches(":popover-open")) root.showPopover();
+      if (typeof root.showPopover !== "function") {
+        dropPopover(root);
+        return;
       }
-    } catch (e) {}
+      if (!root.hasAttribute("popover")) root.setAttribute("popover", "manual");
+      root.style.margin = "0";
+      root.style.border = "0";
+      root.style.padding = "0";
+      root.style.background = "transparent";
+      root.style.inset = "auto";
+      root.style.left = "0";
+      root.style.top = "0";
+      root.style.overflow = "visible";
+      if (!popoverOpen(root)) root.showPopover();
+      // A closed popover is display:none, which hides the button completely.
+      if (!popoverOpen(root)) dropPopover(root);
+    } catch (e) {
+      dropPopover(root);
+    }
   }
 
   function keepUiAlive() {
